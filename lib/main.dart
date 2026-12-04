@@ -41,7 +41,8 @@ class WebViewScreen extends StatefulWidget {
   State<WebViewScreen> createState() => _WebViewScreenState();
 }
 
-class _WebViewScreenState extends State<WebViewScreen> {
+class _WebViewScreenState extends State<WebViewScreen>
+    with WidgetsBindingObserver {
   static const _minimizeChannel = MethodChannel('kasirquh.v1/app');
 
   InAppWebViewController? _controller;
@@ -50,13 +51,48 @@ class _WebViewScreenState extends State<WebViewScreen> {
   bool _hasError = false;
   String _errorMessage = '';
 
+  // URL navigasi frame utama yang sedang berjalan. Dipakai membedakan
+  // error frame utama vs subresource (plugin 6.1.5 tidak menyediakan
+  // request.isForMainFrame di onReceivedError).
+  Uri _mainFrameUrl = Uri.parse(kV1HomeUrl);
+
+  // Benar bila halaman utama pernah termuat penuh sekali. Bila sudah
+  // pernah termuat, error berikutnya hanya tampil sebagai banner —
+  // halaman yang sudah ada tidak ditutup layar penuh.
+  bool _hasLoadedOnce = false;
+
+  // Hitung coba ulang otomatis untuk error sesaat pada satu navigasi.
+  // Direset tiap onLoadStart; maksimal 1 kali.
+  int _autoRetryCount = 0;
+
+  // Naik tiap onLoadStart; dipakai menjaga coba ulang tertunda supaya
+  // tidak menimpa navigasi baru yang sudah jalan.
+  int _navigationGeneration = 0;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _refreshController = PullToRefreshController(
       settings: PullToRefreshSettings(color: const Color(0xFF2563EB)),
       onRefresh: () => _controller?.reload(),
     );
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // Sesudah idle (Doze / renderer dimatikan sistem), aplikasi kembali
+  // dari background: bila sedang terjebak di layar error, muat ulang
+  // otomatis tanpa menunggu ketukan Coba Lagi.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _hasError) {
+      _controller?.reload();
+    }
   }
 
   // window.print() di WebView Android tidak memunculkan dialog cetak
@@ -164,21 +200,53 @@ class _WebViewScreenState extends State<WebViewScreen> {
                     },
                   );
                 },
-                onLoadStart: (_, _) {
+                onLoadStart: (_, url) {
+                  if (url != null) _mainFrameUrl = url;
+                  _navigationGeneration++;
+                  _autoRetryCount = 0;
                   setState(() {
                     _hasError = false;
                     _errorMessage = '';
                   });
                 },
-                onLoadStop: (controller, _) async {
+                onLoadStop: (controller, url) async {
+                  if (url != null) _mainFrameUrl = url;
+                  _hasLoadedOnce = true;
                   _refreshController?.endRefreshing();
                   await controller.evaluateJavascript(source: _printOverrideJs);
                 },
                 onProgressChanged: (_, progress) {
                   setState(() => _progress = progress / 100);
                 },
-                onReceivedError: (_, _, error) {
+                onReceivedError: (_, request, error) {
                   _refreshController?.endRefreshing();
+                  // Muatan yang dibatalkan bukan kegagalan.
+                  if (shouldIgnoreWebError(error.type)) return;
+                  // Error subresource (JS/CSS/gambar) tidak boleh
+                  // memicu layar error — halaman utama tetap jalan.
+                  if (!isMainFrameError(request.url, _mainFrameUrl)) {
+                    if (kDebugMode) {
+                      debugPrint(
+                        'Abaikan error subresource: ${request.url} '
+                        '${error.description}',
+                      );
+                    }
+                    return;
+                  }
+                  // Error sesaat pada frame utama: coba ulang sekali
+                  // otomatis sesudah 1 detik, tanpa menampilkan error.
+                  if (isTransientWebError(error.type, error.description) &&
+                      _autoRetryCount < 1) {
+                    _autoRetryCount++;
+                    final generation = _navigationGeneration;
+                    Future.delayed(const Duration(seconds: 1), () {
+                      if (!mounted) return;
+                      // Navigasi baru sudah jalan: jangan menimpanya.
+                      if (_navigationGeneration != generation) return;
+                      _controller?.reload();
+                    });
+                    return;
+                  }
                   setState(() {
                     _hasError = true;
                     _errorMessage = error.description;
@@ -257,13 +325,69 @@ class _WebViewScreenState extends State<WebViewScreen> {
                   backgroundColor: Colors.transparent,
                   color: const Color(0xFF2563EB),
                 ),
-              if (_hasError)
+              // Belum pernah termuat: layar error penuh seperti dulu.
+              if (_hasError && !_hasLoadedOnce)
                 _ErrorView(
                   message: _errorMessage,
                   onRetry: () => _controller?.reload(),
                 ),
+              // Sudah pernah termuat: halaman tetap terlihat, error
+              // hanya tampil sebagai banner di bawah dengan tombol
+              // muat ulang — tidak menutup apa yang sudah ada.
+              if (_hasError && _hasLoadedOnce)
+                Positioned(
+                  left: 12,
+                  right: 12,
+                  bottom: 12,
+                  child: _ErrorBanner(
+                    message: _errorMessage,
+                    onRetry: () => _controller?.reload(),
+                  ),
+                ),
             ],
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ErrorBanner extends StatelessWidget {
+  const _ErrorBanner({required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      elevation: 4,
+      borderRadius: BorderRadius.circular(12),
+      color: const Color(0xFFFFF3E0),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: [
+            const Icon(Icons.wifi_off, color: Color(0xFFE65100)),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                message.isEmpty
+                    ? 'Koneksi terputus, halaman terakhir tetap tampil.'
+                    : message,
+                style: const TextStyle(fontSize: 13),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton(
+              onPressed: onRetry,
+              style: FilledButton.styleFrom(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              ),
+              child: const Text('Muat ulang'),
+            ),
+          ],
         ),
       ),
     );
@@ -303,7 +427,7 @@ class _ErrorView extends StatelessWidget {
             FilledButton(onPressed: onRetry, child: const Text('Coba Lagi')),
             const SizedBox(height: 24),
             const Text(
-              'KasirQuh V1 • v1.0.0+2',
+              'KasirQuh V1 • v1.0.0+3',
               style: TextStyle(color: Colors.grey, fontSize: 12),
             ),
           ],
