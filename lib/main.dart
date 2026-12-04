@@ -303,7 +303,7 @@ class _ErrorView extends StatelessWidget {
             FilledButton(onPressed: onRetry, child: const Text('Coba Lagi')),
             const SizedBox(height: 24),
             const Text(
-              'KasirQuh V1 • v1.0.0+1',
+              'KasirQuh V1 • v1.0.0+2',
               style: TextStyle(color: Colors.grey, fontSize: 12),
             ),
           ],
