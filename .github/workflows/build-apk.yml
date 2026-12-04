@@ -1,0 +1,72 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.35.5"
+          channel: stable
+
+      - run: flutter pub get
+
+      - run: flutter analyze
+
+      - run: flutter test
+
+      # Signing konsisten: keystore khusus sideload CI dari secrets repo
+      # ini. Bila secrets belum diisi, build tetap jalan dengan debug key
+      # (APK tetap bisa dipasang; update APK berikutnya bisa meminta
+      # uninstall bila key berbeda). Isi CI_KEYSTORE_* agar update mulus.
+      - name: Siapkan keystore sideload CI
+        env:
+          CI_KEYSTORE_BASE64: ${{ secrets.CI_KEYSTORE_BASE64 }}
+          CI_KEYSTORE_PASSWORD: ${{ secrets.CI_KEYSTORE_PASSWORD }}
+          CI_KEY_ALIAS: ${{ secrets.CI_KEY_ALIAS }}
+          CI_KEY_PASSWORD: ${{ secrets.CI_KEY_PASSWORD }}
+        run: |
+          if [ -n "$CI_KEYSTORE_BASE64" ]; then
+            echo "$CI_KEYSTORE_BASE64" | base64 -d > android/ci-sideload.keystore
+            cat > android/key.properties <<KEYEOF
+          storePassword=$CI_KEYSTORE_PASSWORD
+          keyPassword=$CI_KEY_PASSWORD
+          keyAlias=$CI_KEY_ALIAS
+          storeFile=../ci-sideload.keystore
+          KEYEOF
+          else
+            echo "Secrets keystore belum diisi; build memakai debug signing."
+          fi
+
+      - run: flutter build apk --release
+
+      # Nama file APK memuat id aplikasi + versi:
+      # contoh: kasirquh-v1.0.0+1.apk
+      - name: Beri nama APK (id aplikasi + versi)
+        run: |
+          VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}')
+          APP_ID=$(grep -oP 'applicationId\s*=\s*"\K[^"]+' android/app/build.gradle.kts | head -1)
+          SHORT=$(echo "$APP_ID" | cut -d. -f2)
+          SRC=build/app/outputs/flutter-apk/app-release.apk
+          DST=build/app/outputs/flutter-apk/${SHORT}-v${VERSION}.apk
+          mv "$SRC" "$DST"
+          echo "APK_NAME=$(basename "$DST")" >> "$GITHUB_ENV"
+          echo "ARTIFACT_NAME=${SHORT}-v${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Unggah APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: build/app/outputs/flutter-apk/${{ env.APK_NAME }}
