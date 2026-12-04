@@ -1,0 +1,66 @@
+name: Publish Release
+
+# Menerbitkan APK rilis ke rilis GitHub yang SUDAH ADA (tag v1.0.0+2).
+# Dijalankan manual (workflow_dispatch). TIDAK membuat rilis baru:
+# asset kasirquh-v1.apk diunggah ke rilis v1.0.0+2 dengan --clobber.
+# Tautan stabil: https://github.com/ibenfarikh-lab/kasirquh-v1-app/releases/latest/download/kasirquh-v1.apk
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.35.5"
+          channel: stable
+
+      - run: flutter pub get
+
+      - run: flutter analyze
+
+      - run: flutter test
+
+      # Signing rilis: keystore khusus V1 dari secrets repo.
+      # Bila secrets belum diisi, build tetap jalan dengan debug key.
+      - name: Siapkan keystore sideload CI
+        env:
+          CI_KEYSTORE_BASE64: ${{ secrets.CI_KEYSTORE_BASE64 }}
+          CI_KEYSTORE_PASSWORD: ${{ secrets.CI_KEYSTORE_PASSWORD }}
+          CI_KEY_ALIAS: ${{ secrets.CI_KEY_ALIAS }}
+          CI_KEY_PASSWORD: ${{ secrets.CI_KEY_PASSWORD }}
+        run: |
+          if [ -n "$CI_KEYSTORE_BASE64" ]; then
+            echo "$CI_KEYSTORE_BASE64" | base64 -d > android/ci-sideload.keystore
+            cat > android/key.properties <<KEYEOF
+          storePassword=$CI_KEYSTORE_PASSWORD
+          keyPassword=$CI_KEY_PASSWORD
+          keyAlias=$CI_KEY_ALIAS
+          storeFile=../ci-sideload.keystore
+          KEYEOF
+          else
+            echo "Secrets keystore belum diisi; build memakai debug signing."
+          fi
+
+      - run: flutter build apk --release
+
+      - name: Unggah APK ke rilis v1.0.0+2
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp build/app/outputs/flutter-apk/app-release.apk kasirquh-v1.apk
+          ls -la kasirquh-v1.apk
+          gh release upload v1.0.0+2 kasirquh-v1.apk --clobber
+          gh release view v1.0.0+2 --json assets --jq '.assets[] | "\(.name) \(.size) byte"'
