@@ -1,8 +1,8 @@
 name: Publish Release
 
-# Menerbitkan APK rilis ke rilis GitHub yang SUDAH ADA (tag v1.0.0+2).
-# Dijalankan manual (workflow_dispatch). TIDAK membuat rilis baru:
-# asset kasirquh-v1.apk diunggah ke rilis v1.0.0+2 dengan --clobber.
+# Menerbitkan APK rilis ke rilis GitHub (tag v<versi-di-pubspec>).
+# Dijalankan manual (workflow_dispatch). Rilis dibuat bila belum ada;
+# asset kasirquh-v1.apk diunggah dengan --clobber.
 # Tautan stabil: https://github.com/ibenfarikh-lab/kasirquh-v1-app/releases/latest/download/kasirquh-v1.apk
 
 on:
@@ -56,11 +56,16 @@ jobs:
 
       - run: flutter build apk --release
 
-      - name: Unggah APK ke rilis v1.0.0+2
+      - name: Unggah APK ke rilis GitHub
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          VERSION=$(grep '^version:' pubspec.yaml | awk '{print $2}')
+          TAG="v$VERSION"
           cp build/app/outputs/flutter-apk/app-release.apk kasirquh-v1.apk
           ls -la kasirquh-v1.apk
-          gh release upload v1.0.0+2 kasirquh-v1.apk --clobber
-          gh release view v1.0.0+2 --json assets --jq '.assets[] | "\(.name) \(.size) byte"'
+          if ! gh release view "$TAG" --json tagName >/dev/null 2>&1; then
+            gh release create "$TAG" --title "KasirQuh V1 v$VERSION" --notes "KasirQuh V1 (WebView) — membungkus https://kasirquh.vercel.app/ apa adanya. APK ditandatangani kunci rilis (KasirQuh V1)."
+          fi
+          gh release upload "$TAG" kasirquh-v1.apk --clobber
+          gh release view "$TAG" --json assets --jq '.assets[] | "\(.name) \(.size) byte"'
